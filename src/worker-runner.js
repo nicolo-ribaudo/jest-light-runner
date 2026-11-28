@@ -1,3 +1,4 @@
+import "./frozen-intrinsics.js";
 import path from "path";
 import { createRequire } from "module";
 import { pathToFileURL } from "url";
