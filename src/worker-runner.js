@@ -335,7 +335,9 @@ function toTestResult(stats, tests, testFilePath, projectConfig) {
         ancestorTitles: test.ancestors,
         duration: test.duration,
         failureMessages: test.errors.length ? [failureToString(test)] : [],
-        fullName: test.title,
+        // Jest uses it to tell which snapshots belong to this test, and to
+        // run again only the failed tests in watch mode.
+        fullName: test.ancestors.concat(test.title).join(" "),
         numPassingAsserts: test.errors.length > 0 ? 1 : 0,
         status: test.skipped
           ? "pending"
