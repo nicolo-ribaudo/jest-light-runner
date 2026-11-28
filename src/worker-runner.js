@@ -1,4 +1,5 @@
 import path from "path";
+import { createRequire } from "module";
 import { pathToFileURL } from "url";
 import { performance } from "perf_hooks";
 import * as snapshot from "jest-snapshot";
@@ -8,6 +9,8 @@ import Tinypool, { workerId } from "tinypool";
 
 /** @typedef {{ failures: number, passes: number, pending: number, start: number, end: number }} Stats */
 /** @typedef {{ ancestors: string[], title: string, duration: number, errors: Error[], skipped: boolean }} InternalTestResult */
+
+const require = createRequire(import.meta.url);
 
 let workerData = Tinypool.workerData;
 let projectState;
@@ -141,6 +144,10 @@ export default async function run(testFilePath) {
 
 async function loadTests(testFile) {
   circus.resetState();
+  // When running in the main thread a test file can be run multiple times (in
+  // watch mode), and it must be evaluated every time. ES modules are cached by
+  // URL, so the query is enough for them. CommonJS modules are cached by path.
+  delete require.cache[testFile];
   await import(pathToFileURL(testFile) + "?" + Date.now());
   const { rootDescribeBlock, hasFocusedTests } = circus.getState();
   return { tests: rootDescribeBlock, hasFocusedTests };
