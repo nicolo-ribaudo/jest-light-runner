@@ -4,3 +4,5 @@
 .yarn/install-state.gz
 
 node_modules
+# Benchmark
+benchmark/.base
