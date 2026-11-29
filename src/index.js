@@ -93,25 +93,30 @@ const createRunner = runnerOptions =>
         });
 
         let destroy;
-        let poolRunOption;
+        let getPoolRunOption;
         if (runtime === "child_process") {
-          const listeners = new Set();
-          const channel = {
-            onMessage(listener) {
-              listeners.add(listener);
-            },
-            postMessage(message) {
-              if (message !== "jest-light-runner-get-worker-data") {
-                return;
-              }
-
-              for (const listener of listeners) {
-                listener({ type: "jest-light-runner-worker-data", workerData });
-                listeners.delete(listener);
-              }
-            },
+          // Child processes don't have access to `workerData`: they ask for it
+          // with a message, when they receive their first test.
+          // Tinypool forwards that message to the channel of the test that
+          // the process is running, so by giving every test its own channel
+          // the answer is only sent to the process that asked for it, when it
+          // is already listening for it. Sharing a channel between all of them
+          // would send the answer to every process, even to those that are
+          // not listening yet: they would then wait for it forever.
+          getPoolRunOption = () => {
+            let send;
+            const channel = {
+              onMessage(listener) {
+                send = listener;
+              },
+              postMessage(message) {
+                if (message === "jest-light-runner-get-worker-data") {
+                  send?.({ type: "jest-light-runner-worker-data", workerData });
+                }
+              },
+            };
+            return { channel };
           };
-          poolRunOption = { channel };
 
           destroy = () => {
             for (const { process } of pool.threads) {
@@ -137,7 +142,7 @@ const createRunner = runnerOptions =>
 
         runners.set(projectConfig, {
           pool,
-          run: test => pool.run(test.path, poolRunOption),
+          run: test => pool.run(test.path, getPoolRunOption?.()),
           destroy,
         });
       }
