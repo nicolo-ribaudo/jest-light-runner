@@ -40,15 +40,26 @@ const createRunner = runnerOptions =>
      * @param {*} onFailure
      */
     async runTests(tests, watcher, onStart, onResult, onFailure) {
-      const runtime = this.#runtime;
       const globalConfig = this.#globalConfig;
       const mutex = pLimit(globalConfig.maxWorkers);
+
+      // How many tests each project has, to avoid starting more workers
+      // than what the project can use.
+      const testCounts = new Map();
+      for (const { context } of tests) {
+        testCounts.set(
+          context.config,
+          (testCounts.get(context.config) ?? 0) + 1,
+        );
+      }
 
       await Promise.all(
         tests.map(test =>
           mutex(() =>
             onStart(test)
-              .then(() => this.#runTest(test))
+              .then(() =>
+                this.#runTest(test, testCounts.get(test.context.config)),
+              )
               .then(result => onResult(test, result))
               .catch(error => onFailure(test, error)),
           ),
@@ -63,13 +74,15 @@ const createRunner = runnerOptions =>
       runners.clear();
     }
 
-    #runTest(test) {
+    #runTest(test, testCount) {
       const runners = this.#testRunners;
       const projectConfig = test.context.config;
       if (!runners.has(projectConfig)) {
         const runtime = this.#runtime;
         const globalConfig = this.#globalConfig;
-        const { maxWorkers } = globalConfig;
+        // Starting a worker is expensive (it has to load Jest's packages):
+        // when running a single test file, a single worker is enough.
+        const threads = Math.min(globalConfig.maxWorkers, testCount);
         const env =
           runtime === "worker_threads"
             ? {
@@ -85,8 +98,8 @@ const createRunner = runnerOptions =>
         )({
           filename: new URL("./worker-runner.js", import.meta.url),
           runtime,
-          minThreads: maxWorkers,
-          maxThreads: maxWorkers,
+          minThreads: threads,
+          maxThreads: threads,
           env,
           trackUnmanagedFds: false,
           workerData,

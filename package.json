@@ -10,6 +10,7 @@
     "./child-process": "./src/child-process.js"
   },
   "scripts": {
+    "benchmark": "node benchmark/index.js",
     "format": "prettier . --write",
     "lint": "prettier . --check"
   },
@@ -25,6 +26,8 @@
     "tinypool": "^2.2.0"
   },
   "devDependencies": {
+    "bench-node": "^0.15.0",
+    "jest": "^30.5.2",
     "prettier": "3.9.6"
   },
   "peerDependencies": {

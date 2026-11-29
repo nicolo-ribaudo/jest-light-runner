@@ -83,13 +83,26 @@ async function initialSetup() {
   }
 
   state.projectSnapshotSerializers = snapshot.getSerializers().slice();
-  state.snapshotResolver = await snapshot.buildSnapshotResolver(projectConfig);
+  state.snapshotResolver = await snapshot.buildSnapshotResolver(
+    projectConfig,
+    // By default `jest-snapshot` prepares a `require` function that compiles
+    // the snapshot resolver using the transformers from the Jest config, which
+    // means loading them (`babel-jest` and thus `@babel/core`, by default) in
+    // every worker. It's only used to load the custom resolver, if any.
+    typeof projectConfig.snapshotResolver === "string"
+      ? undefined
+      : unusedTranspilingRequire,
+  );
   state.testNamePatternRE =
     globalConfig.testNamePattern !== null
       ? new RegExp(globalConfig.testNamePattern, "i")
       : null;
 
   return state;
+}
+
+function unusedTranspilingRequire() {
+  throw new Error("jest-light-runner: unexpected snapshot resolver");
 }
 
 export default async function run(testFilePath) {
@@ -161,18 +174,20 @@ async function runTestBlock(
   results,
   stats,
   ancestors = [],
+  // The full name of a test is `[...ancestors, name].join(" ")`
+  fullNamePrefix = "",
 ) {
   await runHooks("beforeAll", block, results, stats, ancestors);
 
   for (const child of block.children) {
     const { type, mode, fn, name } = child;
-    const nextAncestors = ancestors.concat(name);
+    const fullName = fullNamePrefix + name;
 
     if (
       mode === "skip" ||
       (type === "test" &&
         ((hasFocusedTests && mode !== "only") ||
-          shouldSkip(testNamePatternRE, getFullName(nextAncestors))))
+          (testNamePatternRE !== null && !testNamePatternRE.test(fullName))))
     ) {
       stats.pending++;
       results.push({ ancestors, title: name, errors: [], skipped: true });
@@ -183,11 +198,13 @@ async function runTestBlock(
         testNamePatternRE,
         results,
         stats,
-        nextAncestors,
+        ancestors.concat(name),
+        fullName + " ",
       );
     } else if (type === "test") {
+      const nextAncestors = ancestors.concat(name);
       await runHooks("beforeEach", block, results, stats, nextAncestors, true);
-      await runTest(fn, stats, results, ancestors, name);
+      await runTest(fn, stats, results, ancestors, name, fullName);
       await runHooks("afterEach", block, results, stats, nextAncestors, true);
     }
   }
@@ -197,28 +214,18 @@ async function runTestBlock(
   return results;
 }
 
-function shouldSkip(testNamePatternRE, testName) {
-  return testNamePatternRE && !testNamePatternRE.test(testName);
-}
-
-/**
- * @param {string[]} pieces
- */
-function getFullName(pieces) {
-  return pieces.join(" ");
-}
-
 /**
  * @param {Function} fn
  * @param {Stats} stats
  * @param {Array<InternalTestResult>} results
  * @param {string[]} ancestors
  * @param {string} name
+ * @param {string} fullName
  */
-async function runTest(fn, stats, results, ancestors, name) {
+async function runTest(fn, stats, results, ancestors, name, fullName) {
   expect.setState({
     suppressedErrors: [],
-    currentTestName: getFullName(ancestors.concat(name)),
+    currentTestName: fullName,
   });
 
   const errors = [];
@@ -303,13 +310,29 @@ function toTestResult(stats, tests, testFilePath, projectConfig) {
   const { start, end } = stats;
   const runtime = end - start;
 
+  const failureMessages = [];
+  const testResults = tests.map(test => {
+    const failed = test.errors.length > 0;
+    const failureMessage = failed ? failureToString(test) : null;
+    if (failed) failureMessages.push(failureMessage);
+
+    return {
+      ancestorTitles: test.ancestors,
+      duration: test.duration,
+      failureMessages: failed ? [failureMessage] : [],
+      // Jest uses it to tell which snapshots belong to this test, and to
+      // run again only the failed tests in watch mode.
+      fullName: test.ancestors.concat(test.title).join(" "),
+      numPassingAsserts: failed ? 1 : 0,
+      status: test.skipped ? "pending" : failed ? "failed" : "passed",
+      title: test.title,
+    };
+  });
+
   return {
     coverage: globalThis.__coverage__,
     console: null,
-    failureMessage: tests
-      .filter(t => t.errors.length > 0)
-      .map(failureToString)
-      .join("\n"),
+    failureMessage: failureMessages.join("\n"),
     numFailingTests: stats.failures,
     numPassingTests: stats.passes,
     numPendingTests: stats.pending,
@@ -331,35 +354,20 @@ function toTestResult(stats, tests, testFilePath, projectConfig) {
     sourceMaps: {},
     testExecError: null,
     testFilePath,
-    testResults: tests.map(test => {
-      return {
-        ancestorTitles: test.ancestors,
-        duration: test.duration,
-        failureMessages: test.errors.length ? [failureToString(test)] : [],
-        // Jest uses it to tell which snapshots belong to this test, and to
-        // run again only the failed tests in watch mode.
-        fullName: test.ancestors.concat(test.title).join(" "),
-        numPassingAsserts: test.errors.length > 0 ? 1 : 0,
-        status: test.skipped
-          ? "pending"
-          : test.errors.length > 0
-            ? "failed"
-            : "passed",
-        title: test.title,
-      };
-    }),
+    testResults,
   };
 }
 
 // https://github.com/facebook/jest/blob/7d8d01c4854aa83e82cc11cefdd084a7d9b8bdfc/packages/jest-jasmine2/src/index.ts#L206
 function addSnapshotData(results, snapshotState) {
-  results.testResults.forEach(({ fullName, status }) => {
-    if (status === "pending" || status === "failed") {
-      // if test is skipped or failed, we don't want to mark
-      // its snapshots as obsolete.
-      snapshotState.markSnapshotsAsCheckedForTest(fullName);
-    }
-  });
+  // if test is skipped or failed, we don't want to mark
+  // its snapshots as obsolete.
+  markSnapshotsAsChecked(
+    snapshotState,
+    results.testResults
+      .filter(({ status }) => status === "pending" || status === "failed")
+      .map(({ fullName }) => fullName),
+  );
 
   const uncheckedCount = snapshotState.getUncheckedCount();
   const uncheckedKeys = snapshotState.getUncheckedKeys();
@@ -379,6 +387,60 @@ function addSnapshotData(results, snapshotState) {
   results.snapshot.uncheckedKeys = Array.from(uncheckedKeys);
 
   return results;
+}
+
+/**
+ * Same as calling `snapshotState.markSnapshotsAsCheckedForTest()` for each
+ * test name. That method scans every unchecked snapshot on every call: when
+ * running with `--testNamePattern` most of the tests are skipped, and it
+ * takes a time proportional to the number of tests multiplied by the number
+ * of snapshots. This function only scans the snapshots once.
+ *
+ * @param {import("jest-snapshot").SnapshotState} snapshotState
+ * @param {string[]} testNames
+ */
+function markSnapshotsAsChecked(snapshotState, testNames) {
+  if (testNames.length === 0) return;
+
+  const uncheckedKeys = snapshotState._uncheckedKeys;
+  const useSnapshotState = () => {
+    for (const testName of testNames) {
+      snapshotState.markSnapshotsAsCheckedForTest(testName);
+    }
+  };
+  // `_uncheckedKeys` is not a public property
+  if (!(uncheckedKeys instanceof Set)) return useSnapshotState();
+
+  const names = new Set(testNames);
+  for (const key of uncheckedKeys) {
+    // The key of a snapshot is `${testName} ${count}`
+    const end = key.search(/ \d+$/);
+    // Let `jest-snapshot` report the invalid snapshot file
+    if (end === -1) return useSnapshotState();
+
+    if (isSnapshotOfTests(key.slice(0, end), names)) {
+      uncheckedKeys.delete(key);
+    }
+  }
+}
+
+/**
+ * @param {string} name The name of the test that took a snapshot, which
+ *   is followed by `: ${hint}` when the snapshot has a hint
+ * @param {Set<string>} testNames
+ */
+function isSnapshotOfTests(name, testNames) {
+  if (testNames.has(name)) return true;
+
+  for (
+    let index = name.indexOf(": ");
+    index !== -1;
+    index = name.indexOf(": ", index + 1)
+  ) {
+    if (testNames.has(name.slice(0, index))) return true;
+  }
+
+  return false;
 }
 
 function failureToString(test) {
