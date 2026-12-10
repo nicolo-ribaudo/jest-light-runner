@@ -20,4 +20,4 @@ jobs:
           node --version
           npm --version
       - run: npm pkg delete scripts devDependencies packageManager
-      - run: npm publish
+      - run: npm publish --provenance
