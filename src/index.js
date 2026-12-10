@@ -69,7 +69,9 @@ const createRunner = runnerOptions =>
       const runners = this.#testRunners;
 
       // Use `Array.from()` instead of `Iterator#map()` to make it work on Node.js v18 for Prettier
-      await Promise.all(Array.from(runners, ([, { pool }]) => pool.destroy()));
+      await Promise.all(
+        Array.from(runners.values(), runner => runner.destroy()),
+      );
 
       runners.clear();
     }
@@ -154,7 +156,6 @@ const createRunner = runnerOptions =>
         }
 
         runners.set(projectConfig, {
-          pool,
           run: test => pool.run(test.path, getPoolRunOption?.()),
           destroy,
         });
